@@ -12,13 +12,14 @@ plugins {
 }
 
 tasks.wrapper {
-    gradleVersion = "7.5"
+    gradleVersion = "9.9.4"
     distributionType = Wrapper.DistributionType.BIN
 }
 
 java {
     toolchain {
-        languageVersion = JavaLanguageVersion.of(11)
+        languageVersion = JavaLanguageVersion.of(25)
+        vendor = JvmVendorSpec.ADOPTIUM
     }
 }
 
@@ -33,7 +34,7 @@ repositories {
 
 dependencies {
     // Use JUnit Jupiter for testing.
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.8.2'
+    testImplementation 'org.junit.jupiter:junit-jupiter:6.1.3'
 
     // This dependency is exported to consumers, that is to say found on their compile classpath.
     // Logging is the slf4j facade only: the library never picks a backend, so
@@ -46,6 +47,7 @@ dependencies {
     // slf4j-reload4j pulls in ch.qos.reload4j:reload4j (the log4j 1.2 drop-in);
     // its version must match slf4j-api, since a 1.x binding is ignored by 2.x.
     testRuntimeOnly 'org.slf4j:slf4j-reload4j:2.0.20'
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 
     // This dependency is used internally, and not exposed to consumers on their own compile classpath.
     implementation 'com.google.guava:guava:33.8.0-jre'
@@ -76,19 +78,43 @@ tasks.register('integrationTest', Test) {
     filter.excludeTestsMatching('com.openttd.client.OpenttdClientIntegrationTest')
 }
 
-tasks.register('buildGameScript', Exec) {
-    dependsOn 'compileJava'
-    workingDir "src/squirrel"
-    commandLine 'python', 'make_tar.py'
+// Every Test task gets its JGRPP_* variables (JGRPP_HOST, JGRPP_ADMIN_PASSWORD, JGRPP_ADMIN_PORT)
+// from the Keyglass CLI. It runs when the task executes, and only the test JVM's environment
+// receives the values. -Pkeyglass.executable=<path> picks another CLI.
+def keyglassExecutable = providers.gradleProperty('keyglass.executable').getOrElse('keyglass')
+def keyglassRun = providers.exec {
+    commandLine keyglassExecutable, 'run', '--project', 'openttd-admin', '--environment', 'prod', '--', 'env', '-0'
+    ignoreExitValue = true
+}
+tasks.withType(Test).configureEach {
+    doFirst {
+        def problem = null
+        try {
+            def exitValue = keyglassRun.result.get().exitValue
+            if (exitValue == 0) {
+                def secrets = keyglassRun.standardOutput.asText.get().split('\0')
+                        .findAll { it.startsWith('JGRPP_') && it.contains('=') }
+                        .collectEntries { [(it.substring(0, it.indexOf('='))): it.substring(it.indexOf('=') + 1)] }
+                environment(secrets)
+                if (secrets.isEmpty()) {
+                    problem = 'it supplied no JGRPP_* variables'
+                }
+            } else {
+                problem = "exit code ${exitValue}: ${keyglassRun.standardError.asText.get().trim()}"
+            }
+        } catch (Exception e) {
+            problem = "could not run ${keyglassExecutable}: ${e.message}"
+        }
+        if (problem != null) {
+            logger.warn("Running ${name} without Keyglass secrets (${problem})")
+        }
+    }
 }
 
 sourceSets {
     main {
          java {
             srcDirs = ['src/java']
-         }
-         resources {
-            srcDirs = ['src/squirrel']
          }
     }
 

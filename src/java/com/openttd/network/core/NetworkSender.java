@@ -47,8 +47,6 @@ public abstract class NetworkSender implements Runnable {
                     // Clean shutdown
                     if (this.isQuitPacket(packet)) {
                         this.running = false;
-                    } else {
-                        Thread.sleep(100);
                     }
                 }
             } catch (InterruptedException e) {
